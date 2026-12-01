@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.pytest_cache/
+.ruff_cache/
+# local lakehouse output
+landing/
+lakehouse/
+spark-warehouse/
+metastore_db/
+derby.log
+# databricks
+.databricks/
