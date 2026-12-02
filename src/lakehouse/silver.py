@@ -12,11 +12,11 @@ Incremental: only bronze rows ingested after the newest `_bronze_ingested_at`
 already processed (silver or quarantine) are read, so re-running is a no-op.
 Every bronze row ends up in exactly one of the two tables.
 """
-from delta.tables import DeltaTable
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
+from . import tables
 from .config import Paths
 from .expectations import RX_CLAIM_RULES, failed_rules_expr
 
@@ -35,26 +35,11 @@ SILVER_COLUMNS = [
 QUARANTINE_COLUMNS = ["raw_json", "failed_rules", "_source_file", "_bronze_ingested_at", "_quarantined_at"]
 
 
-def _read(spark, paths, layer, name):
-    target = paths.table(layer, name)
-    if paths.catalog:
-        return spark.table(target) if spark.catalog.tableExists(target) else None
-    return spark.read.format("delta").load(target) if DeltaTable.isDeltaTable(spark, target) else None
-
-
-def _write_append(df, paths, layer, name):
-    w = df.write.format("delta").mode("append")
-    if paths.catalog:
-        w.saveAsTable(paths.table(layer, name))
-    else:
-        w.save(paths.table(layer, name))
-
-
 def last_processed(spark, paths):
     """Newest bronze _ingested_at already handled by silver or quarantine."""
     marks = []
     for name in ("rx_claims", "rx_claims_quarantine"):
-        df = _read(spark, paths, "silver", name)
+        df = tables.read(spark, paths, "silver", name)
         if df is not None:
             marks.append(df.agg(F.max("_bronze_ingested_at")).first()[0])
     marks = [m for m in marks if m is not None]
@@ -104,14 +89,11 @@ def to_silver_rows(valid: DataFrame) -> DataFrame:
 
 
 def merge_into_silver(spark: SparkSession, paths: Paths, rows: DataFrame):
-    target = paths.table("silver", "rx_claims")
-    existing = _read(spark, paths, "silver", "rx_claims")
-    if existing is None:
-        _write_append(rows.select(*SILVER_COLUMNS), paths, "silver", "rx_claims")
+    if not tables.exists(spark, paths, "silver", "rx_claims"):
+        tables.append(rows.select(*SILVER_COLUMNS), paths, "silver", "rx_claims")
         return
-    table = DeltaTable.forName(spark, target) if paths.catalog else DeltaTable.forPath(spark, target)
     (
-        table.alias("t")
+        tables.delta_table(spark, paths, "silver", "rx_claims").alias("t")
         .merge(rows.alias("s"), "t.claim_id = s.claim_id")
         # only overwrite with a newer submission - an old file replayed late can't roll back a claim
         .whenMatchedUpdateAll(condition="s.submitted_at >= t.submitted_at")
@@ -121,7 +103,7 @@ def merge_into_silver(spark: SparkSession, paths: Paths, rows: DataFrame):
 
 
 def process_rx_claims(spark: SparkSession, paths: Paths) -> dict:
-    bronze = _read(spark, paths, "bronze", "rx_claims")
+    bronze = tables.read(spark, paths, "bronze", "rx_claims")
     if bronze is None:
         return {"read": 0, "valid": 0, "quarantined": 0}
 
@@ -140,7 +122,7 @@ def process_rx_claims(spark: SparkSession, paths: Paths) -> dict:
     n_valid, n_bad = valid.count(), bad.count()
 
     if n_bad:
-        _write_append(
+        tables.append(
             bad.select("raw_json", "failed_rules", "_source_file",
                        F.col("_ingested_at").alias("_bronze_ingested_at"),
                        F.current_timestamp().alias("_quarantined_at")),
@@ -166,9 +148,5 @@ def load_reference(spark: SparkSession, paths: Paths) -> dict:
                 F.col("is_mail_order").cast("boolean").alias("is_mail_order"))
     )
     for name, df in (("ndc", ndc), ("pharmacies", pharmacies)):
-        w = df.write.format("delta").mode("overwrite").option("overwriteSchema", "true")
-        if paths.catalog:
-            w.saveAsTable(paths.table("silver", name))
-        else:
-            w.save(paths.table("silver", name))
+        tables.overwrite(df, paths, "silver", name)
     return {"ndc": ndc.count(), "pharmacies": pharmacies.count()}
