@@ -21,14 +21,14 @@ near a cluster.
  │ ndc/ndc_reference.csv    │   │ load metadata     │   │ deduped, validated,  │   │ generic fill rate,│
  │ pharmacies/*.csv         │   │ (append only)     │   │ quarantine for bad   │   │ pharmacy KPIs     │
  └──────────────────────────┘   └───────────────────┘   └──────────────────────┘   └───────────────────┘
-        Auto Loader on Databricks / batch "new files only" locally        (in progress)
+        Auto Loader on Databricks / batch "new files only" locally
 ```
 
 | Layer | Rule |
 |---|---|
 | **Bronze** | Keep every record exactly as delivered (even broken JSON) + `_source_file`, `_ingested_at`, `_ingest_date`. Never fix, never drop. |
-| **Silver** | Parse, type, dedupe, enforce expectations; bad rows go to a quarantine table with the reason. *(next)* |
-| **Gold** | Business-level aggregates for BI. *(next)* |
+| **Silver** | Parse, type, dedupe, enforce expectations; bad rows go to a quarantine table with the reason. |
+| **Gold** | Business-level aggregates for BI: daily spend, pharmacy KPIs, drug spend. |
 
 ## Landing data
 
@@ -40,7 +40,7 @@ the problems a real feed has:
 | ~1% truncated / invalid JSON lines | Kept in bronze as-is; silver will quarantine them |
 | `quantity` sometimes sent as text (`"thirty"`) | Silver type check → quarantine |
 | New field `copay_amount` appears from day 3 | `detect_new_fields()` flags it from bronze before silver drops it silently |
-| Reversals (negative quantity, `REVERSED`) | Valid business events - silver nets them out *(next)* |
+| Reversals (negative quantity, `REVERSED`) | Valid business events - kept in silver, netted out in gold |
 
 ## Bronze ingestion
 
@@ -90,6 +90,43 @@ Paths switch automatically (`src/lakehouse/config.py`):
 - **Reference data** - `load_reference()` refreshes `silver.ndc` and `silver.pharmacies`
   from the CSV drops.
 
+## Gold layer
+
+`src/lakehouse/gold.py` - reporting tables built from silver.
+
+| Table | Grain | Main columns |
+|---|---|---|
+| `gold.daily_rx_spend` | fill date | paid / rejected / reversed claims, net fills, gross / reversed / net spend, avg cost per fill, copay collected, members, generic fill rate |
+| `gold.pharmacy_kpis` | pharmacy | chain, state, net fills, net spend, rejection rate, generic fill rate |
+| `gold.drug_spend` | NDC | drug name, generic flag, net fills, net spend, share of total spend |
+
+Counting rules, the same in every table:
+
+- rejected claims are never fills or spend
+- a reversal cancels a fill: `net_fills = paid - reversed`, `net_spend = paid cost - reversed cost`
+- generic flag comes from `silver.ndc`
+
+`daily_rx_spend` is incremental. Each build stores the silver watermark it was built from;
+next time only the fill dates with changed silver rows are recomputed and swapped in with
+Delta `replaceWhere`. A claim reversed days later updates the day it was filled, and every
+other day is left alone. The two all-time tables are small and rebuilt each run.
+
+The tests check that gold reconciles with silver to the cent (net spend, claim counts),
+that the generic rate matches a hand count, and that a late reversal moves the numbers
+for exactly one date.
+
+## Run the pipeline
+
+`src/lakehouse/pipeline.py` runs bronze -> silver -> gold in order (each step is also its own
+function so a Databricks job can run them as separate tasks).
+
+```bash
+python scripts/generate_landing.py
+python scripts/run_pipeline.py --show   # row counts per layer + the daily gold table
+```
+
+Run it twice and the second run does nothing: no new files, no new silver rows, no dates rebuilt.
+
 ## Run locally
 
 Needs Java 17 for Spark.
@@ -114,7 +151,7 @@ hide failures.
 - [x] Landing-zone generator with realistic feed problems
 - [x] Bronze: idempotent batch ingest + Auto Loader path, load metadata, schema-drift check
 - [x] Silver: typed schema, expectations, dedupe, quarantine table, reversals
-- [ ] Gold: daily spend / generic fill rate / pharmacy KPIs
+- [x] Gold: daily spend / generic fill rate / pharmacy KPIs
 - [ ] Databricks: Asset Bundle job (bronze → silver → gold), Unity Catalog setup
 - [ ] Delta maintenance: `OPTIMIZE` / `ZORDER`, `VACUUM`, time travel examples
 
