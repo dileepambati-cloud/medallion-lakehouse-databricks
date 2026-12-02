@@ -61,6 +61,35 @@ Paths switch automatically (`src/lakehouse/config.py`):
 | Local / CI | `./landing/...` | Delta folders under `./lakehouse/<layer>/<table>` |
 | Databricks | `/Volumes/<catalog>/landing/files/...` | `<catalog>.<layer>.<table>` (Unity Catalog) |
 
+## Silver layer
+
+`src/lakehouse/silver.py`, rules in `src/lakehouse/expectations.py`
+
+- **Parse** - bronze text goes through `from_json` with an all-string schema, then every
+  field is `try_cast` to its real type. Bad values become NULL instead of failing the job.
+- **Expectations** - each rule is a SQL boolean. A row gets a `failed_rules` array with the
+  names of every rule it broke (a NULL result counts as a failure).
+
+  | Rule | Catches |
+  |---|---|
+  | `valid_json` | truncated / unparseable lines |
+  | `member_id_format`, `pharmacy_id_format`, `ndc_format` | malformed keys |
+  | `quantity_is_number` | text like `"thirty"` in quantity |
+  | `days_supply_positive`, `costs_not_negative` | impossible values |
+  | `fill_date_valid` | fill dates after the load date |
+  | `known_status` | anything other than PAID / REJECTED / REVERSED |
+  | `quantity_sign_matches_status` | reversals must have negative quantity, and only reversals |
+
+- **Quarantine** - rows with any failed rule go to `silver.rx_claims_quarantine` with the raw
+  line, the reasons and the source file, so they can be fixed and replayed. Nothing is dropped:
+  every bronze row ends up in silver or quarantine.
+- **Merge** - good rows are deduped on `claim_id` (latest `submitted_at` wins) and
+  `MERGE`d into `silver.rx_claims`. A claim re-sent later (e.g. reversed) updates in place.
+- **Incremental** - only bronze rows newer than the last processed `_ingested_at` are read,
+  so re-running is a no-op.
+- **Reference data** - `load_reference()` refreshes `silver.ndc` and `silver.pharmacies`
+  from the CSV drops.
+
 ## Run locally
 
 Needs Java 17 for Spark.
@@ -84,7 +113,7 @@ hide failures.
 
 - [x] Landing-zone generator with realistic feed problems
 - [x] Bronze: idempotent batch ingest + Auto Loader path, load metadata, schema-drift check
-- [ ] Silver: typed schema, expectations, dedupe, quarantine table, reversals
+- [x] Silver: typed schema, expectations, dedupe, quarantine table, reversals
 - [ ] Gold: daily spend / generic fill rate / pharmacy KPIs
 - [ ] Databricks: Asset Bundle job (bronze → silver → gold), Unity Catalog setup
 - [ ] Delta maintenance: `OPTIMIZE` / `ZORDER`, `VACUUM`, time travel examples
