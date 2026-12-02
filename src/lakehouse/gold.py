@@ -140,7 +140,8 @@ def build_drug_spend(spark: SparkSession, paths: Paths) -> int:
     out = (
         per_drug.select("ndc", "drug_name", "is_generic", "net_fills", "net_spend", "avg_cost_per_fill")
         .withColumn("share_of_spend",
-                    F.round(F.col("net_spend") / F.lit(total), 4) if total else F.lit(None).cast("double"))
+                    F.round((F.col("net_spend") / F.lit(total)).cast("double"), 4) if total
+                    else F.lit(None).cast("double"))
         .withColumn("_built_at", F.current_timestamp())
     )
     tables.overwrite(out, paths, "gold", "drug_spend")
