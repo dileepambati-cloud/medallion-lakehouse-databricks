@@ -26,6 +26,8 @@ def get_spark(app_name="medallion-lakehouse", warehouse_dir=None):
         .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
         .config("spark.sql.shuffle.partitions", "4")          # tiny local data
         .config("spark.ui.enabled", "false")
+        .config("spark.ui.showConsoleProgress", "false")        # keeps test / CI logs readable
+        .config("spark.databricks.delta.snapshotPartitions", "2")  # default 50 is overkill locally
         .config("spark.sql.session.timeZone", "UTC")
     )
     if warehouse_dir:
