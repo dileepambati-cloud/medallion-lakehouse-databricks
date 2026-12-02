@@ -146,6 +146,7 @@ def test_drug_spend(spark, built):
     drugs = load(spark, built, "gold", "drug_spend")
     assert drugs.count() == 10
     assert drugs.where("drug_name is null").count() == 0
+    assert dict(drugs.dtypes)["share_of_spend"] == "double"
     share = drugs.selectExpr("sum(share_of_spend)").first()[0]
     assert share == pytest.approx(1.0, abs=0.001)
     top = drugs.orderBy(drugs.net_spend.desc()).first()
