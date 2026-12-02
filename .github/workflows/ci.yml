@@ -26,6 +26,6 @@ jobs:
       - name: Tests (local Spark + Delta)
         run: |
           set -o pipefail
-          python -m pytest -v -rs | tee pytest.out
+          python -m pytest -v -rfs --tb=short | tee pytest.out
           # Spark tests skip when pyspark is missing - in CI that would hide real failures
           if grep -q "SKIPPED" pytest.out; then echo "Spark tests were skipped"; exit 1; fi
