@@ -1,0 +1,46 @@
+# Databricks Asset Bundle - deploy with:
+#   databricks bundle validate -t dev
+#   databricks bundle deploy   -t dev
+#   databricks bundle run rx_lakehouse_daily -t dev
+bundle:
+  name: rx-lakehouse
+
+include:
+  - resources/*.yml
+
+artifacts:
+  lakehouse_wheel:
+    type: whl
+    build: python -m pip wheel . --no-deps -w dist
+    path: .
+
+variables:
+  catalog:
+    description: Unity Catalog that holds landing / bronze / silver / gold
+    default: rx_lakehouse_dev
+  max_quarantine_pct:
+    description: Silver fails if more than this % of new rows are quarantined
+    default: "5"
+  alert_email:
+    description: Who gets the failure email
+    default: data-alerts@example.com      # override: --var="alert_email=you@company.com"
+  node_type:
+    default: Standard_D4ds_v5
+
+targets:
+  dev:
+    mode: development          # prefixes resources with [dev <user>], pauses schedules
+    default: true
+    workspace:
+      host: https://adb-0000000000000000.0.azuredatabricks.net   # replace with your workspace
+
+  prod:
+    mode: production
+    variables:
+      catalog: rx_lakehouse
+      max_quarantine_pct: "2"
+    workspace:
+      host: https://adb-0000000000000000.0.azuredatabricks.net
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}
+    run_as:
+      service_principal_name: rx-lakehouse-sp     # jobs in prod never run as a person
