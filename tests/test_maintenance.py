@@ -1,4 +1,5 @@
 import random
+import shutil
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -7,16 +8,27 @@ import pytest
 from generate_landing import write_day, write_reference
 
 
-@pytest.fixture
-def daily(spark, paths):
-    """Four separate daily loads, the way the job would run them - leaves lots of small files."""
+@pytest.fixture(scope="module")
+def built_once(spark, tmp_path_factory):
+    """Four separate daily loads, the way the job would run them - leaves lots of small files.
+    Built once per module; each test gets its own copy (a Delta table is just a folder)."""
+    from lakehouse.config import Paths
     from lakehouse.pipeline import run_all
+    root = tmp_path_factory.mktemp("maintenance")
+    paths = Paths(landing=str(root / "landing"), lakehouse=str(root / "lakehouse"))
     rng = random.Random(3)
     landing = Path(paths.landing)
     write_reference(landing, rng)
     for i in range(4):
         write_day(landing, rng, i, date(2026, 11, 1) + timedelta(days=i), files_per_day=2, rows_per_file=60)
         run_all(spark, paths)
+    return paths
+
+
+@pytest.fixture
+def daily(built_once, paths):
+    shutil.copytree(built_once.landing, paths.landing)
+    shutil.copytree(built_once.lakehouse, paths.lakehouse)
     return paths
 
 
