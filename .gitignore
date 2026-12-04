@@ -13,3 +13,7 @@ metastore_db/
 derby.log
 # databricks
 .databricks/
+# packaging
+build/
+dist/
+*.egg-info/
