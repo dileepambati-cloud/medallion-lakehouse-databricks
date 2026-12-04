@@ -4,6 +4,7 @@ Entry point for job tasks. One command, one layer:
     lakehouse-task --task bronze --catalog rx_lakehouse_dev
     lakehouse-task --task silver --catalog rx_lakehouse_dev --max-quarantine-pct 5
     lakehouse-task --task gold   --catalog rx_lakehouse_dev
+    lakehouse-task --task maintain --catalog rx_lakehouse_dev       # weekly OPTIMIZE + VACUUM
 
 On Databricks it runs as a python_wheel_task (see resources/rx_lakehouse_job.yml).
 Locally, leave out --catalog and it uses ./landing and ./lakehouse.
@@ -18,7 +19,7 @@ import sys
 from .config import Paths, default_paths
 from .spark import get_spark, on_databricks
 
-TASKS = ("bronze", "silver", "gold", "all")
+TASKS = ("bronze", "silver", "gold", "all", "maintain")
 
 
 class QualityGateError(RuntimeError):
@@ -32,6 +33,8 @@ def parse_args(argv=None):
     p.add_argument("--bronze-mode", choices=("auto", "autoloader", "batch"), default="auto")
     p.add_argument("--max-quarantine-pct", type=float, default=5.0,
                    help="fail the silver task if more than this %% of new rows are quarantined")
+    p.add_argument("--retain-hours", type=int, default=168,
+                   help="VACUUM retention for the maintain task (min 168 = 7 days)")
     return p.parse_args(argv)
 
 
@@ -84,6 +87,9 @@ def run(args, spark=None) -> dict:
         out["silver"] = run_silver(spark, paths, args.max_quarantine_pct)
     if args.task in ("gold", "all"):
         out["gold"] = run_gold(spark, paths)
+    if args.task == "maintain":
+        from .maintenance import run_maintenance
+        out["maintain"] = run_maintenance(spark, paths, retain_hours=args.retain_hours)
     return out
 
 
