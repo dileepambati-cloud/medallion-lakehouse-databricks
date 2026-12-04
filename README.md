@@ -134,6 +134,7 @@ Everything Databricks-specific is config; the code is the same package the tests
 ```
 databricks.yml                     bundle: wheel artifact, variables, dev / prod targets
 resources/rx_lakehouse_job.yml     daily job: bronze -> silver -> gold
+resources/rx_lakehouse_maintenance_job.yml   weekly OPTIMIZE + VACUUM
 sql/unity_catalog_setup.sql        catalog, schemas, landing volume, grants
 src/lakehouse/tasks.py             `lakehouse-task` entry point each job task calls
 ```
@@ -182,6 +183,43 @@ lakehouse-task --task all                  # uses ./landing and ./lakehouse
 CI builds the wheel on every push and checks that the job's tasks, package name and entry
 point line up with `pyproject.toml`, so a typo in the bundle fails in CI instead of at deploy time.
 
+## Delta maintenance and time travel
+
+`src/lakehouse/maintenance.py`, run weekly by `resources/rx_lakehouse_maintenance_job.yml`
+(Sunday 3 AM, `lakehouse-task --task maintain`).
+
+Daily appends and MERGEs leave many small files. Each week, per table:
+
+| Table | Maintenance |
+|---|---|
+| `bronze.rx_claims` | compaction (already partitioned by `_ingest_date`) |
+| `silver.rx_claims` | `OPTIMIZE ... ZORDER BY (fill_date, pharmacy_id)` - the columns gold and analysts filter on |
+| quarantine + gold tables | compaction |
+
+then `VACUUM` with **7-day retention**. Retention is a trade-off: VACUUM frees storage but
+also ends time travel past that point, so anything under 7 days raises an error unless it is
+asked for explicitly (`allow_short_retention=True`), and the Delta safety check is switched
+back on afterwards.
+
+Time travel and recovery:
+
+```python
+from lakehouse.maintenance import history, read_as_of, restore
+
+history(spark, paths, "gold", "daily_rx_spend").show()                 # every write / optimize / restore
+read_as_of(spark, paths, "gold", "daily_rx_spend", version=12)        # numbers as they were
+read_as_of(spark, paths, "silver", "rx_claims", timestamp="2026-11-20")
+restore(spark, paths, "gold", "daily_rx_spend", version=12)           # undo a bad load
+```
+
+SQL equivalents (`DESCRIBE HISTORY`, `VERSION AS OF`, `RESTORE`, `VACUUM ... DRY RUN`, and turning
+on predictive optimization so Databricks does this itself) are in `sql/delta_maintenance_examples.sql`.
+
+The tests load four days one at a time, then check that OPTIMIZE cuts the file count without
+changing a single row or cent, history records each operation, version 0 of gold has one day
+while the current version has four, RESTORE rolls back, and after VACUUM the old version is
+really gone while the current one still reads fine.
+
 ## Run locally
 
 Needs Java 17 for Spark.
@@ -208,7 +246,7 @@ hide failures.
 - [x] Silver: typed schema, expectations, dedupe, quarantine table, reversals
 - [x] Gold: daily spend / generic fill rate / pharmacy KPIs
 - [x] Databricks: Asset Bundle job (bronze → silver → gold), Unity Catalog setup
-- [ ] Delta maintenance: `OPTIMIZE` / `ZORDER`, `VACUUM`, time travel examples
+- [x] Delta maintenance: `OPTIMIZE` / `ZORDER`, `VACUUM`, time travel examples
 
 ## Tech
 
