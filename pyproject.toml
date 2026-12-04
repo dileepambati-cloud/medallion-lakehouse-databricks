@@ -1,3 +1,25 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rx-lakehouse"
+version = "0.4.0"
+description = "Bronze/silver/gold pharmacy claims lakehouse on PySpark + Delta Lake"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+# pyspark / delta are provided by the Databricks runtime, so they are not hard dependencies
+dependencies = []
+
+[project.optional-dependencies]
+local = ["pyspark==3.5.3", "delta-spark==3.2.1"]
+
+[project.scripts]
+lakehouse-task = "lakehouse.tasks:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
 [tool.ruff]
 line-length = 110
 target-version = "py310"
