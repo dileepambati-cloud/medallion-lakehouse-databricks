@@ -117,3 +117,13 @@ def test_silver_gate_fails_the_task(spark, paths, monkeypatch):
     run(parse_args(["--task", "bronze"]), spark=spark)
     with pytest.raises(QualityGateError):
         run(parse_args(["--task", "silver", "--max-quarantine-pct", "0"]), spark=spark)
+
+
+def test_maintenance_job_is_weekly_and_separate():
+    job = yaml.safe_load((ROOT / "resources" / "rx_lakehouse_maintenance_job.yml").read_text())
+    job = job["resources"]["jobs"]["rx_lakehouse_maintenance"]
+    assert job["schedule"]["quartz_cron_expression"].endswith("SUN")
+    (task,) = job["tasks"]
+    params = task["python_wheel_task"]["parameters"]
+    args = parse_args([p.replace("${var.catalog}", "c") for p in params])
+    assert args.task == "maintain" and args.retain_hours >= 168
