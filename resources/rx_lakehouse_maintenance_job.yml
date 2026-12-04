@@ -1,0 +1,40 @@
+resources:
+  jobs:
+    rx_lakehouse_maintenance:
+      name: rx-lakehouse-maintenance
+      description: Weekly OPTIMIZE (Z-ORDER on silver claims) + VACUUM with 7-day retention
+
+      schedule:
+        quartz_cron_expression: "0 0 3 ? * SUN"      # Sunday 3 AM, well clear of the 6:30 daily run
+        timezone_id: America/Chicago
+
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+
+      max_concurrent_runs: 1
+      timeout_seconds: 7200
+
+      job_clusters:
+        - job_cluster_key: maintenance
+          new_cluster:
+            spark_version: 15.4.x-scala2.12
+            node_type_id: ${var.node_type}
+            num_workers: 0
+            data_security_mode: SINGLE_USER
+            spark_conf:
+              spark.master: "local[*, 4]"
+              spark.databricks.cluster.profile: singleNode
+            custom_tags:
+              ResourceClass: SingleNode
+              project: rx-lakehouse
+
+      tasks:
+        - task_key: maintain
+          job_cluster_key: maintenance
+          python_wheel_task:
+            package_name: rx_lakehouse
+            entry_point: lakehouse-task
+            parameters: ["--task", "maintain", "--catalog", "${var.catalog}", "--retain-hours", "168"]
+          libraries:
+            - whl: ./dist/*.whl
