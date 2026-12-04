@@ -1,0 +1,63 @@
+resources:
+  jobs:
+    rx_lakehouse_daily:
+      name: rx-lakehouse-daily
+      description: Landing -> bronze (Auto Loader) -> silver (expectations, merge) -> gold KPIs
+
+      schedule:
+        quartz_cron_expression: "0 30 6 * * ?"     # 6:30 every morning
+        timezone_id: America/Chicago
+
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+
+      max_concurrent_runs: 1                        # bronze checkpoints + silver merge aren't meant to overlap
+      timeout_seconds: 3600
+
+      job_clusters:
+        - job_cluster_key: lakehouse
+          new_cluster:
+            spark_version: 15.4.x-scala2.12
+            node_type_id: ${var.node_type}
+            num_workers: 0
+            data_security_mode: SINGLE_USER         # needed for Unity Catalog
+            spark_conf:
+              spark.master: "local[*, 4]"
+              spark.databricks.cluster.profile: singleNode
+            custom_tags:
+              ResourceClass: SingleNode
+              project: rx-lakehouse
+
+      tasks:
+        - task_key: bronze
+          job_cluster_key: lakehouse
+          python_wheel_task:
+            package_name: rx_lakehouse
+            entry_point: lakehouse-task
+            parameters: ["--task", "bronze", "--catalog", "${var.catalog}"]
+          libraries:
+            - whl: ./dist/*.whl
+
+        - task_key: silver
+          depends_on:
+            - task_key: bronze
+          job_cluster_key: lakehouse
+          python_wheel_task:
+            package_name: rx_lakehouse
+            entry_point: lakehouse-task
+            parameters: ["--task", "silver", "--catalog", "${var.catalog}",
+                         "--max-quarantine-pct", "${var.max_quarantine_pct}"]
+          libraries:
+            - whl: ./dist/*.whl
+
+        - task_key: gold
+          depends_on:
+            - task_key: silver
+          job_cluster_key: lakehouse
+          python_wheel_task:
+            package_name: rx_lakehouse
+            entry_point: lakehouse-task
+            parameters: ["--task", "gold", "--catalog", "${var.catalog}"]
+          libraries:
+            - whl: ./dist/*.whl
