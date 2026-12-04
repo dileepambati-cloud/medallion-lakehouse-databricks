@@ -23,6 +23,10 @@ jobs:
         run: pip install -r requirements.txt ruff
       - name: Lint
         run: ruff check .
+      - name: Build wheel (what the Databricks job installs)
+        run: |
+          pip wheel . --no-deps -w dist
+          unzip -l dist/*.whl | grep -q "lakehouse/tasks.py"
       - name: Tests (local Spark + Delta)
         run: |
           set -o pipefail
