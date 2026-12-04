@@ -127,6 +127,61 @@ python scripts/run_pipeline.py --show   # row counts per layer + the daily gold 
 
 Run it twice and the second run does nothing: no new files, no new silver rows, no dates rebuilt.
 
+## Running on Databricks
+
+Everything Databricks-specific is config; the code is the same package the tests run.
+
+```
+databricks.yml                     bundle: wheel artifact, variables, dev / prod targets
+resources/rx_lakehouse_job.yml     daily job: bronze -> silver -> gold
+sql/unity_catalog_setup.sql        catalog, schemas, landing volume, grants
+src/lakehouse/tasks.py             `lakehouse-task` entry point each job task calls
+```
+
+**One-time setup** - run `sql/unity_catalog_setup.sql` as a catalog admin. It creates:
+
+| Object | Purpose |
+|---|---|
+| `rx_lakehouse_dev.landing.files` (volume) | where upstream drops `rx_claims/`, `ndc/`, `pharmacies/` |
+| `bronze`, `silver`, `gold` schemas | one per layer |
+| `bronze._checkpoints` (volume) | Auto Loader checkpoints |
+| grants | engineers: everything - job service principal: read/write - analysts: `gold` only |
+
+**Deploy and run**
+
+```bash
+databricks bundle validate -t dev
+databricks bundle deploy   -t dev          # builds the wheel, uploads it, creates the job
+databricks bundle run rx_lakehouse_daily -t dev
+```
+
+**The job** (`rx-lakehouse-daily`, 6:30 AM Central):
+
+| Task | Runs | Notes |
+|---|---|---|
+| `bronze` | `lakehouse-task --task bronze` | Auto Loader, `availableNow` - picks up new files and stops |
+| `silver` | `lakehouse-task --task silver` | fails the run if more than `max_quarantine_pct` of new rows are quarantined |
+| `gold` | `lakehouse-task --task gold` | only runs if silver passed |
+
+| | dev | prod |
+|---|---|---|
+| catalog | `rx_lakehouse_dev` | `rx_lakehouse` |
+| quarantine limit | 5% | 2% |
+| runs as | you (schedule paused, names prefixed) | service principal `rx-lakehouse-sp` |
+
+Failures email `alert_email` (`--var="alert_email=you@company.com"`). `max_concurrent_runs: 1`
+keeps two runs from fighting over the bronze checkpoint or the silver merge.
+
+The same entry point works locally:
+
+```bash
+pip install -e ".[local]"
+lakehouse-task --task all                  # uses ./landing and ./lakehouse
+```
+
+CI builds the wheel on every push and checks that the job's tasks, package name and entry
+point line up with `pyproject.toml`, so a typo in the bundle fails in CI instead of at deploy time.
+
 ## Run locally
 
 Needs Java 17 for Spark.
@@ -152,7 +207,7 @@ hide failures.
 - [x] Bronze: idempotent batch ingest + Auto Loader path, load metadata, schema-drift check
 - [x] Silver: typed schema, expectations, dedupe, quarantine table, reversals
 - [x] Gold: daily spend / generic fill rate / pharmacy KPIs
-- [ ] Databricks: Asset Bundle job (bronze → silver → gold), Unity Catalog setup
+- [x] Databricks: Asset Bundle job (bronze → silver → gold), Unity Catalog setup
 - [ ] Delta maintenance: `OPTIMIZE` / `ZORDER`, `VACUUM`, time travel examples
 
 ## Tech
